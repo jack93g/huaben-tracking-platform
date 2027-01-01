@@ -91,6 +91,7 @@ This repository is public, so entries leave out individual account names, organi
 
 - **Decision:** `huaben.app` has no mail server. Cloudflare Email Routing forwards each individual account and `gcp-notifications@` to a mailbox that's actually read. The catch-all route is disabled. The bootstrap sets the organization's Essential Contacts to `gcp-notifications@huaben.app`.
 - **Why:** Budget alerts, billing notices, and Google security notices would otherwise be lost. The organization only allows `huaben.app` addresses as contacts.
+  - *Amended 2027-01-01.* `gcp-billing-admins@` is forwarded too. The first version routed only individual accounts and `gcp-notifications@`, so budget alerts bounced: with no custom recipients set, a budget emails the billing account's admins and users, which here is that group, not the Essential Contacts. A Google group receives no mail on this domain, so its members don't get the alerts through it. Cloudflare's route decides who does.
 
 ### D-009: The app's backend reaches sGTM over HTTPS with a shared secret, never with GCP credentials
 
