@@ -1,5 +1,7 @@
 # Pinned tool versions for local development and CI (jdx/mise-action reads this file).
 # Run `mise install` after cloning or after changing a version here.
+# CI's mise release is pinned separately, as `version:` on each jdx/mise-action
+# step in .github/workflows/. Bump it there by hand.
 
 [tools]
 terraform = "1.16.4"
