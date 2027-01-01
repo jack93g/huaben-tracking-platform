@@ -91,6 +91,7 @@ This repository is public, so entries leave out individual account names, organi
 
 - **Decision:** `huaben.app` has no mail server. Cloudflare Email Routing forwards each individual account and `gcp-notifications@` to a mailbox that's actually read. The catch-all route is disabled. The bootstrap sets the organization's Essential Contacts to `gcp-notifications@huaben.app`.
 - **Why:** Budget alerts, billing notices, and Google security notices would otherwise be lost. The organization only allows `huaben.app` addresses as contacts.
+  - *Amended 2027-01-01.* `gcp-billing-admins@` is forwarded too. The first version routed only individual accounts and `gcp-notifications@`, so budget alerts bounced: with no custom recipients set, a budget emails the billing account's admins and users, which here is that group, not the Essential Contacts. A Google group receives no mail on this domain, so its members don't get the alerts through it. Cloudflare's route decides who does.
 
 ### D-009: The app's backend reaches sGTM over HTTPS with a shared secret, never with GCP credentials
 
@@ -363,6 +364,7 @@ This repository is public, so entries leave out individual account names, organi
     - *Amended 2026-10-07*, after the tag was built and its request inspected. This first listed `event_id` and `session_id` as ordinary event parameters under their own names. `session_id` is now sent as the parameter `app_session_id`. Under its own name, Google's tag took the value as its own session ID, which is expected to be a number, and sent no separate parameter; that would have broken session counting in GA4 once events are forwarded there. The dataLayer key is still `session_id`: only the tag's parameter name differs, and the mapping in sGTM turns it back.
     - Google's tag also treats `event_id` as its own field, a unique ID per event used to remove duplicates. That's what ours means, so it's left as is. It travels under Google's key for it, not as an ordinary parameter.
   - A mapping step in sGTM turns the GA4-shaped event into the contract's row before it's stored. On this path it always sets `source` to `frontend`, and it refuses the names of backend events.
+  - *Amended 2026-10-25*, after the tag first ran in the dev container. This said the mapping builds `consent` from the request's Consent Mode state. Server containers have no consent API, so the tag reads the `x-ga-gcs` value the GA4 client puts in the event data (from the request's `gcs` parameter: `G1`, then `ad_storage` and `analytics_storage` as 1 or 0). A missing or malformed value counts as denied, and the browser path rejects an event whose `analytics_storage` isn't granted. Only `analytics_storage` is recorded; the other signals stay null.
   - The custom client (D-024) stays backend-only and keeps requiring its secret.
   - Consent Mode runs in **basic mode**: the tag is blocked until `analytics_storage` is granted, so nothing is sent when consent is denied (D-021).
 - **Why:**
@@ -487,6 +489,7 @@ This repository is public, so entries leave out individual account names, organi
   - Cold starts can delay or lose browser events, which aren't retried. Backend events are retried by the outbox for up to 48 hours (D-023).
   - **A risk to test in dev before prod:** the spec has sGTM answer `200` before the BigQuery insert finishes. With throttled CPU, work after the response may stall. If backend events don't reach BigQuery reliably, switch to CPU always allocated, keeping `min-instances = 0`, and amend this entry.
   - Revisit with real traffic.
+  - *Tested 2026-10-25 in dev (TP-4); the risk did not appear.* With throttling on, the tag's inserts reached BigQuery for every request: eleven test events sent one after another, and a burst of 30 sent together after the service had had no traffic for over 15 minutes. All 30 were stored, within a second of each other. So `cpu_idle = true` stays. The service was warm, not freshly started: the logs show no instance starting between 09:44, when the instance that served the burst started, and the burst at 10:30. So two things are not covered: the first events after a cold start, and sustained load. Browser events lost to a cold start are accepted above.
 
 ### D-034: The container config is a secret whose value is added by hand
 
@@ -530,6 +533,8 @@ This repository is public, so entries leave out individual account names, organi
 - **Decision:**
   - The tagging service sets `invoker_iam_disabled = true` on `google_cloud_run_v2_service`. The organization policy stays as it is (D-003).
   - The preview service stays private, with the invoker check on, if GTM's Preview mode works that way. Otherwise it also disables the check. Which one is settled by testing in dev, and this entry is amended with the result.
+    - *Amended 2026-10-24.* Tested in dev: opening Preview on the server container failed with `403 Forbidden` on `/gtm/debug`, Cloud Run's refusal of an anonymous call to a private service. GTM's debugger runs in the browser and can't send an IAM token, so the preview service is public in dev and prod, where it was meant to stay private (`preview_invoker_iam_disabled = true`, now the module's default). The debugger is meant to need a Preview session's token, which GTM generates for the container, but that hasn't been tested for what an anonymous caller can see. Anyone with the service's address can also call it, which costs money: the cost is bounded by its single instance. To check after the apply: call the service without a token and record what it returns.
+    - *Checked 2026-10-24.* Called without a token, the preview service answers `/healthy` with `200` and everything else, including `/gtm/debug`, with `404`, in dev and prod. Preview mode on the dev server container then worked: a `page_view` from `localhost` showed in the debugger. That the debugger needs a session token is still the expectation and not something these requests prove.
 - **Why:**
   - Browser tracking requests carry no Google credentials, so a service that receives them has to accept anonymous requests. Domain-restricted sharing forbids `allUsers`, and weakening the policy would open it for every service in the organization.
   - A private tagging service behind a load balancer and IAP would cost about $18 per environment per month (D-032), and browsers still couldn't send the IAM token.
@@ -591,11 +596,55 @@ This repository is public, so entries leave out individual account names, organi
   - Naming the branch by content makes a repeat run a no-op, and it never deletes or resets a branch that has a pull request open.
   - The account ID is left out because this repository is public.
 - **Consequences:**
-  - A person has to open the pull request. Nothing tells them except the run's summary and a notice, so the workflow's failures and results need looking at.
+  - A person has to open the pull request.
+    - *Amended 2026-10-24.* At first only the run's summary and a notice told them. The workflow now also opens one issue per pushed branch, mentioning the owner, with the diff and pull request links, so GitHub notifies them. The issues carry a `gtm-export` label and are found by label and title, and only open ones count, so a change seen before (a rollback in GTM, say) gets a new issue. Closing the issue without merging the pull request brings a new one the next day. The job gains `issues: write` for that. A failed run still shows red in Actions.
   - Merged or abandoned `gtm-export/*` branches pile up until someone deletes them.
   - Unpublished workspace changes aren't exported, only the live version. A deleted container keeps its file until it is removed by hand.
   - The identity binding only trusts runs on `main` (D-037), so the workflow can't be tried from a branch. The first real run is a manual run on `main` after the merge.
   - A GitHub App could automate the pull request later. That is a new decision, and it needs the app's action added to the allowlist first.
+
+### D-040: Malformed events are written to an `events_rejected` table
+
+*Accepted 2026-10-24 · TP-4*
+
+- **Decision:** sGTM validates each event against the contract before inserting it. An event that fails is written to `analytics.events_rejected` with its raw payload and the reason, instead of to `analytics.events`. The table is partitioned by day and expires after 30 days (D-022).
+- **Why:** One bad row can fail a whole insert. Dropping it, or inserting with `skipInvalidRows`, would lose events without a trace. A rejects table keeps them for debugging and shows how often a sender gets the contract wrong.
+- **Consequences:**
+  - The raw payload can hold anything a sender posts, so the table is kept for 30 days only, and the payload is truncated.
+  - On the browser path the payload keeps only the contract's own keys. Google's tag also sends the IP address, client ID, user agent, region and more, none of which is stored anywhere.
+  - A failed insert into either table is logged with the `event_id` and the error, which TP-8's alert uses.
+
+### D-041: The browser path is guarded by validation, size limits, and an `Origin` check
+
+*Accepted 2026-10-24 · TP-4 · follows D-027*
+
+- **Decision:** On the GA4 client's path, which takes no secret, sGTM:
+  - validates each event against the contract: a known event name, UUID identifiers, and property types;
+  - limits string lengths and request size;
+  - checks the request's `Origin` against the site's hostnames.
+
+  Rate limiting is not added for the MVP.
+- **Why:** Validation and size limits keep malformed and oversized events out of the warehouse. The `Origin` check stops casual misuse, though it is trivially forged outside a browser. Rate limiting on Cloud Run needs Cloud Armor and so the load balancer (D-032), which the MVP doesn't have.
+- **Consequences:**
+  - Forged but well-formed `page_view` events, made-up identifiers, and bulk spam from outside a browser are not stopped.
+  - Bulk spam is bounded by the tagging service's instance limit (D-033) and shows up in the budget alerts.
+  - A request with an `Origin` outside the site's hostnames is logged and not stored. That keeps casual misuse, such as another site's page posting events, out of `events_rejected` (D-040). It does not stop a request made outside a browser, which can send an allowed `Origin`.
+  - A browser event whose `analytics_storage` isn't `granted` is rejected with the reason `consent_not_granted`. The spec says page views from visitors who decline are absent, not stored as denied.
+  - Revisit if the load balancer is added after the MVP.
+
+### D-042: BigQuery access: dataset-level `dataEditor` for sGTM, and a custom role for the apply accounts
+
+*Accepted 2026-10-25 · TP-4 · follows D-013 and D-037*
+
+- **Decision:**
+  - The tagging service account gets `roles/bigquery.dataEditor` on the `analytics` dataset, and nothing on the project. The preview account gets nothing.
+  - The apply accounts get a custom role, `tfApplyBigQuery`, that manages datasets and tables and sets IAM on datasets. It has no permission to run jobs or queries.
+- **Why:**
+  - Writing rows with the streaming API needs `bigquery.tables.updateData`, which `dataEditor` includes. A narrower custom role for the runtime account would have to be created in the bootstrap, for one dataset, so it wasn't thought worth it.
+  - Dataset-level grants need no Project IAM Admin, so the apply accounts stay without it (D-013).
+- **Consequences:**
+  - `dataEditor` also carries `bigquery.tables.update` and `delete`. A compromised sGTM container could alter or drop `analytics.events`. Table deletion protection stops Terraform from doing it, but not that account. Revisit with a custom role if the container's exposure grows.
+  - `bigquery.datasets.setIamPolicy` applies to every dataset in the project, not only the ones the module manages. An apply account could give itself read access to any dataset there, such as the dbt datasets TP-6 adds, without being able to run a job. This is accepted for the same reason as in D-037: the account that creates a resource can already reach it, and the projects hold only this platform's data.
 
 ## Open
 
@@ -603,8 +652,6 @@ These are tracked in their tickets and move to **Accepted** once decided.
 
 | Decision | Ticket | Current recommendation |
 |---|---|---|
-| Behaviour for malformed events | TP-4 | An `events_rejected` table |
-| Guarding the browser path against forged events and spam (D-027) | TP-4 | Validate against the contract and limit sizes; accept the rest for the MVP |
 | Backend delivery | TP-5 | Postgres outbox, sent by the existing worker |
 | Which backend events are in the MVP | TP-5 | Only `story_generated` is required; `login` and `quiz_submitted` are already in the contract (D-017) |
 | Cleanup of per-PR dbt datasets | TP-6 | Open |
